@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EPUB解析修复测试</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <style>
+        body {
+            font-family: 'Microsoft YaHei', Arial, sans-serif;
+            margin: 20px;
+            background-color: #f5f7fa;
+        }
+        .test-result {
+            margin: 20px 0;
+            padding: 15px;
+            border-radius: 8px;
+            background-color: #ffffff;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        .success {
+            border-left: 4px solid #67c23a;
+        }
+        .error {
+            border-left: 4px solid #f56c6c;
+        }
+        .info {
+            border-left: 4px solid #409eff;
+        }
+        button {
+            padding: 10px 20px;
+            background-color: #409eff;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        button:hover {
+            background-color: #66b1ff;
+        }
+        .file-input {
+            margin: 20px 0;
+        }
+    </style>
+</head>
+<body>
+    <h1>EPUB解析修复测试</h1>
+    <p>此测试页面用于验证God Reader中EPUB解析错误的修复是否有效，特别是针对'dc:title' is not a valid selector错误。</p>
+    
+    <div class="file-input">
+        <label for="epubFile">选择EPUB文件（推荐选择百年孤独.epub）：</label>
+        <input type="file" id="epubFile" accept=".epub">
+        <button onclick="testEPUBParsing()">测试解析</button>
+    </div>
+    
+    <div id="testResults"></div>
+    
+    <script>
+        // 修复后的extractMetaInfo函数
+        function extractMetaInfo(opfDoc, tagName) {
+            try {
+                // 方法1: 使用命名空间感知的getElementsByTagNameNS
+                const dcElements = opfDoc.getElementsByTagNameNS('http://purl.org/dc/elements/1.1/', tagName);
+                if (dcElements.length > 0 && dcElements[0].textContent) {
+                    return dcElements[0].textContent.trim();
+                }
+                
+                // 方法2: 尝试不同的命名空间前缀
+                const selectors = [
+                    `*[${tagName}]`,
+                    tagName,
+                    `meta[name="dc.${tagName}"]`,
+                    `meta[name="${tagName}"]`
+                ];
+                
+                for (const selector of selectors) {
+                    try {
+                        const element = opfDoc.querySelector(selector);
+                        if (element && element.textContent) {
+                            return element.textContent.trim();
+                        }
+                    } catch (e) {
+                        // 选择器无效，继续尝试下一个
+                        console.warn('无效的选择器:', selector);
+                    }
+                }
+                
+                // 方法3: 遍历所有元素查找匹配的标签名
+                const allElements = opfDoc.getElementsByTagName('*');
+                for (let i = 0; i < allElements.length; i++) {
+                    const element = allElements[i];
+                    const localName = element.localName || element.tagName.split(':').pop();
+                    if (localName === tagName && element.textContent) {
+                        return element.textContent.trim();
+                    }
+                }
+            } catch (error) {
+                console.error('提取元数据错误:', error);
+            }
+            return null;
+        }
+        
+        // 修复后的parseContainerXml函数
+        function parseContainerXml(containerContent) {
+            try {
+                const parser = new DOMParser();
+                const xmlDoc = parser.parseFromString(containerContent, 'application/xml');
+                
+                // 处理命名空间
+                let rootfile;
+                
+                // 方法1: 直接查找rootfile元素
+                rootfile = xmlDoc.getElementsByTagName('rootfile')[0];
+                
+                // 方法2: 遍历所有元素查找rootfile
+                if (!rootfile) {
+                    const allElements = xmlDoc.getElementsByTagName('*');
+                    for (let i = 0; i < allElements.length; i++) {
+                        const element = allElements[i];
+                        const localName = element.localName || element.tagName.split(':').pop();
+                        if (localName === 'rootfile') {
+                            rootfile = element;
+                            break;
+                        }
+                    }
+                }
+                
+                if (!rootfile) {
+                    return null;
+                }
+                
+                // 获取full-path属性
+                return rootfile.getAttribute('full-path') || 
+                       rootfile.getAttribute('fullPath') || 
+                       rootfile.getAttribute('path');
+            } catch (error) {
+                console.error('解析container.xml错误:', error);
+                return null;
+            }
+        }
+        
+        // 测试EPUB解析
+        function testEPUBParsing() {
+            const fileInput = document.getElementById('epubFile');
+            const file = fileInput.files[0];
+            
+            if (!file) {
+                showResult('错误', '请先选择EPUB文件', 'error');
+                return;
+            }
+            
+            showResult('信息', `开始测试解析: ${file.name}`, 'info');
+            
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                const arrayBuffer = e.target.result;
+                
+                if (typeof JSZip !== 'undefined') {
+                    showResult('信息', '加载JSZip库...', 'info');
+                    
+                    JSZip.loadAsync(arrayBuffer)
+                        .then(function(zip) {
+                            showResult('信息', '查找container.xml...', 'info');
+                            // 1. 查找container.xml
+                            return findContainerXml(zip)
+                                .then(function(containerContent) {
+                                    showResult('信息', '解析container.xml...', 'info');
+                                    // 解析container.xml找到内容目录
+                                    const contentPath = parseContainerXml(containerContent);
+                                    
+                                    if (!contentPath) {
+                                        throw new Error('无法找到EPUB内容路径');
+                                    }
+                                    
+                                    showResult('成功', `找到内容路径: ${contentPath}`, 'success');
+                                    
+                                    showResult('信息', '读取content.opf...', 'info');
+                                    // 2. 读取content.opf
+                                    return readContentOpf(zip, contentPath)
+                                        .then(function(opfData) {
+                                            showResult('成功', `EPUB解析成功！`, 'success');
+                                            showResult('成功', `书名: ${opfData.title}`, 'success');
+                                            showResult('成功', `作者: ${opfData.creator}`, 'success');
+                                            showResult('成功', `出版社: ${opfData.publisher}`, 'success');
+                                            showResult('成功', `日期: ${opfData.date}`, 'success');
+                                            showResult('成功', `章节数: ${opfData.chapterCount}`, 'success');
+                                            
+                                            showResult('信息', '修复验证完成，解析无选择器错误！', 'info');
+                                        });
+                                });
+                        })
+                        .catch(function(error) {
+                            showResult('错误', `解析失败: ${error.message}`, 'error');
+                            console.error('EPUB解析错误:', error);
+                        });
+                } else {
+                    showResult('错误', 'JSZip库加载失败', 'error');
+                }
+            };
+            
+            reader.onerror = function() {
+                showResult('错误', '无法读取文件', 'error');
+            };
+            
+            reader.readAsArrayBuffer(file);
+        }
+        
+        // 查找container.xml
+        function findContainerXml(zip) {
+            return new Promise(function(resolve, reject) {
+                const containerFile = zip.file('META-INF/container.xml');
+                if (containerFile) {
+                    containerFile.async('text')
+                        .then(resolve)
+                        .catch(reject);
+                } else {
+                    reject(new Error('未找到META-INF/container.xml文件'));
+                }
+            });
+        }
+        
+        // 读取content.opf
+        function readContentOpf(zip, contentPath) {
+            return new Promise(function(resolve, reject) {
+                const opfFile = zip.file(contentPath);
+                if (!opfFile) {
+                    reject(new Error('未找到content.opf文件'));
+                    return;
+                }
+                
+                opfFile.async('text')
+                    .then(function(opfContent) {
+                        try {
+                            const parser = new DOMParser();
+                            const opfDoc = parser.parseFromString(opfContent, 'application/xml');
+                            
+                            // 提取书籍信息
+                            const title = extractMetaInfo(opfDoc, 'title') || '未知标题';
+                            const creator = extractMetaInfo(opfDoc, 'creator') || '未知作者';
+                            const publisher = extractMetaInfo(opfDoc, 'publisher') || '未知出版社';
+                            const date = extractMetaInfo(opfDoc, 'date') || '未知日期';
+                            
+                            // 提取章节信息
+                            const chapters = extractChapters(opfDoc, contentPath);
+                            
+                            resolve({
+                                title,
+                                creator,
+                                publisher,
+                                date,
+                                chapters,
+                                chapterCount: chapters.length
+                            });
+                        } catch (error) {
+                            reject(new Error('解析content.opf文件错误: ' + error.message));
+                        }
+                    })
+                    .catch(function(error) {
+                        reject(new Error('读取content.opf文件错误: ' + error.message));
+                    });
+            });
+        }
+        
+        // 提取章节信息
+        function extractChapters(opfDoc, contentPath) {
+            const chapters = [];
+            const basePath = contentPath.substring(0, contentPath.lastIndexOf('/') + 1);
+            
+            try {
+                // 方法1: 直接查找item元素
+                const items = opfDoc.getElementsByTagName('item');
+                for (let i = 0; i < items.length; i++) {
+                    const item = items[i];
+                    const href = item.getAttribute('href');
+                    const id = item.getAttribute('id');
+                    const mediaType = item.getAttribute('media-type');
+                    
+                    if (href) {
+                        // 检查是否为HTML内容
+                        const isHtmlContent = (mediaType === 'application/xhtml+xml' || 
+                                            mediaType === 'text/html' || 
+                                            href.toLowerCase().endsWith('.html') || 
+                                            href.toLowerCase().endsWith('.xhtml'));
+                        
+                        if (isHtmlContent) {
+                            // 处理不同路径格式
+                            let chapterPath = href;
+                            if (!href.startsWith('/') && !href.startsWith('http')) {
+                                chapterPath = basePath + href;
+                            }
+                            // 规范化路径
+                            chapterPath = chapterPath.replace(/\\/g, '/').replace(/\/+\//g, '/');
+                            chapters.push({ id, href: chapterPath });
+                        }
+                    }
+                }
+            } catch (error) {
+                console.error('提取章节信息错误:', error);
+            }
+            
+            return chapters;
+        }
+        
+        // 显示测试结果
+        function showResult(type, message, resultType) {
+            const resultsDiv = document.getElementById('testResults');
+            const resultDiv = document.createElement('div');
+            resultDiv.className = `test-result ${resultType}`;
+            resultDiv.innerHTML = `<strong>${type}:</strong> ${message}`;
+            resultsDiv.appendChild(resultDiv);
+            
+            // 滚动到底部
+            resultsDiv.scrollTop = resultsDiv.scrollHeight;
+        }
+    </script>
+</body>
+</html>

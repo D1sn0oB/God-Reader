@@ -1,0 +1,19 @@
+# robots.txt for God Reader
+# 允许所有搜索引擎爬取
+User-agent: *
+Allow: /
+
+# 允许爬取的具体路径
+Allow: /reader.html
+Allow: /sitemap.xml
+
+# 禁止爬取的路径
+Disallow: /node_modules/
+Disallow: /dist/
+Disallow: /build/
+
+# 站点地图
+Sitemap: https://yourusername.github.io/god-reader/sitemap.xml
+
+# 爬虫抓取频率建议
+Crawl-delay: 10
